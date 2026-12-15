@@ -2,7 +2,6 @@
 #!/bin/bash
 set -e
 
-nasm -f bin main.asm -o main.bin -Ov
 nasm -l main.lst main.asm -o main.bin -Ov
 
 dd if=/dev/zero of=os.img bs=512 count=2880 status=none
