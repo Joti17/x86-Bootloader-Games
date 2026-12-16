@@ -10,112 +10,54 @@ main:
     mov ss, ax
     mov sp, 0xFFFE
     mov ds, ax
+    mov es, ax
 
     mov di, game_ticks
-    mov cx, (key_down + 1 - game_ticks) / 2
+    mov cx, (KEYS_END - game_ticks) / 2
     rep stosw
 
     mov ax, 0x13    ; 320x200, 256-color VGA mode
     int 0x10
 
-.init_timer:
-    xor ax, ax
-    mov es, ax
+    mov eax, [0x20]
+    mov [old_int08], eax
+    mov dword [0x20], irq0_handler
+    mov dword [0x24], keyboard_handler
 
-    ; Save original INT 08h handler
-    mov ax, [es:0x20]
-    mov [old_int08], ax
-    mov ax, [es:0x22]
-    mov [old_int08 + 2], ax
-
-    ; Install our IRQ0 handler
-    mov word [es:0x20], irq0_handler
-    mov word [es:0x22], 0
-
-
-    ; Configure PIT channel 0, mode 3
-    mov al, 0x36
+    mov al, 0x36            ; PIT setup stays as it is
     out 0x43, al
-
     mov ax, 9943
     out 0x40, al
     mov al, ah
     out 0x40, al
 
-.init_irq1:
-    ; Save original INT 09h handler
-    mov ax, [es:0x24]
-    mov [old_int09], ax
-    mov ax, [es:0x26]
-    mov [old_int09 + 2], ax
-
-    ; Install IRQ1 handler
-    mov word [es:0x24], keyboard_handler
-    mov word [es:0x26], 0
-
-    
-    ; Restore framebuffer segment
     mov ax, 0xA000
     mov es, ax
-
-;.init_DAC:
-;    mov dx, 0x3C8       ; port
-;    xor al, al
-;    out dx, al          ; start at palette entry 0
-;
-;    mov dx, 0x3C9
-;    mov si, palette
-;    mov cx, 5*3         ; 5 colors, 3components
-;
-;.load:
-;    lodsb
-;    out dx, al
-;    loop .load
-;
     sti
 
+
+    
+
+
 .game_loop:
+    mov ax, [game_ticks]
+.wait:
+    hlt
+    cmp ax, [game_ticks]
+    je .wait
+
     mov cx, 1
     call sleep
     call clear_screen
 
-    cmp byte [key_w], 0
-    je .check_s
-    sub byte [paddle_l], PADDLE_SPEED
-    jnc .check_s
-    mov byte [paddle_l], 0
-
-.check_s:
-    cmp byte [key_s], 0
-    je .check_up
-    add byte [paddle_l], PADDLE_SPEED
-
-.check_up:
-    cmp byte [key_up], 0
-    je .check_down
-    sub byte [paddle_r], PADDLE_SPEED
-    jnc .check_down
-    mov byte [paddle_r], 0
-
-.check_down:
-    cmp byte [key_down], 0
-    je .continue_all
-    add byte [paddle_r], PADDLE_SPEED
-
-
-
-.continue_all:
-.clamp_paddles:
-    cmp byte [paddle_l], PADDLE_MAX_Y
-    jbe .right
-
-    mov byte [paddle_l], PADDLE_MAX_Y
-
-.right: 
-    cmp byte [paddle_r], PADDLE_MAX_Y
-    jbe .clamp_done
-
-    mov byte [paddle_r], PADDLE_MAX_Y
+        mov bx, paddle_l
+    mov al, [key_s]
+    sub al, [key_w]
+    call move_paddle
+    mov bx, paddle_r
+    mov al, [key_down]
+    sub al, [key_up]
+    call move_paddle
 
 .clamp_done:
 
@@ -128,24 +70,83 @@ main:
     ; ES = 0xA000
     ; Color = 0xF
     mov ax, [ball_x]
+    add ax, [ball_dx]
+    cmp ax, (SCREEN_WIDTH - BALL_SIZE) << MOVEMENT_SHIFT
+    jbe .x_ok         
+    neg word [ball_dx]
+    mov ax, [ball_x]
+.x_ok:
+    mov [ball_x], ax
+    shr ax, MOVEMENT_SHIFT
+
+    mov dx, [ball_y]
+    add dx, [ball_dy]
+    cmp dx, (SCREEN_HEIGHT - BALL_SIZE) << MOVEMENT_SHIFT
+    jbe .y_ok
+    neg word [ball_dy]
+    mov dx, [ball_y]
+.y_ok:
+    mov [ball_y], dx
+
+    call paddle_collision
+
+    mov ax, [ball_x]
     shr ax, MOVEMENT_SHIFT
     mov dx, [ball_y]
     shr dx, MOVEMENT_SHIFT
     mov bx, BALL_SIZE
     mov cx, BALL_SIZE
     call draw_rectangle
-
     jmp .game_loop
 
 .hlt:
     cli
     hlt
 
+; BX = paddle Y word, AL = -1/0/+1
+move_paddle:
+    cbw
+    imul ax, ax, PADDLE_SPEED
+    add ax, [bx]
+    jns .pos
+    xor ax, ax
+.pos:
+    cmp ax, PADDLE_MAX_Y
+    jbe .ok
+    mov ax, PADDLE_MAX_Y
+.ok:
+    mov [bx], ax
+    ret
 
+paddle_collision:
+    mov ax, [ball_x]
+    shr ax, MOVEMENT_SHIFT
+    mov dx, [ball_y]
+    shr dx, MOVEMENT_SHIFT
+    mov bx, [paddle_l]
+    mov si, PADDLE_OFFSET
+    cmp word [ball_dx], 0
+    jl .test
+    mov bx, [paddle_r]
+    mov si, PADDLE_RIGHT_OFFSET
+.test:
+    sub ax, si
+    add ax, BALL_SIZE - 1
+    cmp ax, PADDLE_WIDTH + BALL_SIZE - 1
+    jae .done
+    sub dx, bx
+    add dx, BALL_SIZE - 1
+    cmp dx, PADDLE_HEIGHT + BALL_SIZE - 1
+    jae .done
+    neg word [ball_dx]
+.done:
+    ret
 
 clear_screen:
-    mov ax, 0x0013
-    int 0x10
+    xor di, di
+    xor ax, ax
+    mov cx, 32000
+    rep stosw
     ret
 
 
@@ -176,8 +177,6 @@ draw_paddle:
 ; ES = 0xA000
 ; Color = 1
 draw_rectangle:
-	pusha
-
 	mov bp, bx
 	mov si, cx
 	mov di, ax
@@ -202,13 +201,10 @@ draw_rectangle:
 	dec si
 	jnz .row
 
-	popa
-	ret
-
-
 .done:
-    popa
     ret
+
+
 
 ; Input: CX = number of PIT ticks to sleep
 sleep:
@@ -251,9 +247,11 @@ keyboard_handler:
     pusha
 
     in al, 0x60
-
     mov bl, al
-    and bl, 0x7F
+    and bl, 0x7F        ; scancode without release bit
+    rol al, 1
+    and al, 1           ; 1 = break (released)
+    xor al, 1           ; 1 = pressed, 0 = released
 
     cmp bl, 0x11
     je .w
@@ -265,29 +263,17 @@ keyboard_handler:
     je .down
     jmp .done
 
-.w:
-    xor al, 0x80
-    mov [cs:key_w], al
-    jmp .done
-
-.s:
-    xor al, 0x80
-    mov [cs:key_s], al
-    jmp .done
-
-.up:
-    xor al, 0x80
-    mov [cs:key_up], al
-    jmp .done
-
-.down:
-    xor al, 0x80
-    mov [cs:key_down], al
+.w:    mov [cs:key_w], al
+       jmp .done
+.s:    mov [cs:key_s], al
+       jmp .done
+.up:   mov [cs:key_up], al
+       jmp .done
+.down: mov [cs:key_down], al
 
 .done:
     mov al, 0x20
     out 0x20, al
-
     popa
     iret
 
@@ -307,14 +293,14 @@ PADDLE_RIGHT_OFFSET         EQU SCREEN_WIDTH - PADDLE_OFFSET - PADDLE_WIDTH
 PADDLE_MAX_Y                EQU SCREEN_HEIGHT - PADDLE_HEIGHT
 
 
-PADDLE_SPEED                EQU 9
+PADDLE_SPEED                EQU 2
 paddle_l:                   dw 85
 paddle_r:                   dw 85
 BALL_SPEED                  EQU 2 * 128
 ball_x:                     dw 158 * 128
 ball_y:                     dw 98 * 128
-ball_dx:                    db 128
-ball_dy:                    db 128
+ball_dx:                    dw 110
+ball_dy:                    dw 130
 SCREEN_WIDTH                EQU 320
 SCREEN_HEIGHT               EQU 200
 
@@ -333,8 +319,9 @@ dw 0xAA55
 game_ticks:                 dw 0
 bios_accum:                 dw 0
 old_int08:                  dw 0, 0
-old_int09:                  dw 0, 0
-key_w:                      db 0
-key_s:                      db 0
-key_up:                     db 0
-key_down:                   db 0
+KEYS                        EQU old_int08 + 4
+KEYS_END                    EQU KEYS + 128
+key_w                       EQU KEYS + 0x11
+key_s                       EQU KEYS + 0x1F
+key_up                      EQU KEYS + 0x48
+key_down                    EQU KEYS + 0x50
