@@ -50,7 +50,7 @@ main:
     call sleep
     call clear_screen
 
-        mov bx, paddle_l
+    mov bx, paddle_l
     mov al, [key_s]
     sub al, [key_w]
     call move_paddle
